@@ -1,1 +1,5 @@
 embeddings_qwen.pth
+embeddings_qwen.safetensors
+*.tmp
+__pycache__/
+.venv/
