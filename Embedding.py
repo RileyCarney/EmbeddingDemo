@@ -90,6 +90,12 @@ def get_model() -> EmbeddingModel:
     return _model
 
 
+def _decode_token(tokenizer: PreTrainedTokenizerBase, token_id: int) -> str:
+    """Decode a single token ID to a string."""
+    decoded = tokenizer.decode(token_id)
+    return decoded if isinstance(decoded, str) else decoded[0]
+
+
 def prompt_to_embeddings(
     prompt: str,
     model: EmbeddingModel | None = None,
@@ -103,7 +109,7 @@ def prompt_to_embeddings(
     input_ids: torch.Tensor = cast(torch.Tensor, tokens["input_ids"])
     embeddings: torch.Tensor = mdl(input_ids)
     token_id_list: list[int] = cast(list[int], input_ids[0].tolist())
-    token_str: list[str] = [tok.decode(t_id) for t_id in token_id_list]
+    token_str: list[str] = [_decode_token(tok, t_id) for t_id in token_id_list]
     return token_id_list, embeddings, token_str
 
 
@@ -135,8 +141,7 @@ def find_similar_embeddings(
 
     results: list[tuple[str, float]] = []
     for idx, score in zip(top_n_indices.tolist(), top_n_similarities.tolist()):
-        decoded: Any = tok.decode(idx)
-        word: str = decoded if isinstance(decoded, str) else decoded[0]
+        word = _decode_token(tok, idx)
         results.append((word, float(score)))
     return results
 
