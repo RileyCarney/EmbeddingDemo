@@ -1,3 +1,5 @@
+import contextlib
+import io
 import unittest
 import torch
 import Embedding
@@ -46,6 +48,49 @@ class TestEmbedding(unittest.TestCase):
         invalid_vector = [0.0] * 10
         with self.assertRaises(ValueError):
             Embedding.find_similar_embeddings(invalid_vector)
+
+    def test_find_similar_embeddings_invalid_n(self):
+        dummy_vector = [0.0] * Embedding.dimensions
+        with self.assertRaises(ValueError):
+            Embedding.find_similar_embeddings(dummy_vector, n=0)
+        with self.assertRaises(ValueError):
+            Embedding.find_similar_embeddings(dummy_vector, n=-1)
+
+    def test_cli_query_and_top_k(self):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = Embedding.main(["--query", "test query", "--top-k", "3", "--token-index", "1"])
+
+        output = stdout.getvalue()
+        self.assertEqual(exit_code, 0)
+        self.assertIn("Tokens & IDs:", output)
+        self.assertIn("Embeddings shape:", output)
+        self.assertIn("Most similar tokens to token 1", output)
+        result_lines = [line for line in output.splitlines() if line.startswith("  ")]
+        self.assertEqual(len(result_lines), 3)
+
+    def test_cli_invalid_top_k(self):
+        for bad_k in ("0", "-3"):
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as ctx:
+                Embedding.main(["--top-k", bad_k])
+            self.assertEqual(ctx.exception.code, 2)
+            self.assertIn("--top-k", stderr.getvalue())
+
+    def test_cli_invalid_token_index(self):
+        # Negative index fails fast before tokenization
+        stderr_neg = io.StringIO()
+        with contextlib.redirect_stderr(stderr_neg), self.assertRaises(SystemExit) as ctx_neg:
+            Embedding.main(["--query", "HTML", "--token-index", "-1"])
+        self.assertEqual(ctx_neg.exception.code, 2)
+        self.assertIn("--token-index", stderr_neg.getvalue())
+
+        # Out-of-bounds positive index fails cleanly with range info
+        stderr_oob = io.StringIO()
+        with contextlib.redirect_stderr(stderr_oob), self.assertRaises(SystemExit) as ctx_oob:
+            Embedding.main(["--query", "HTML", "--token-index", "999"])
+        self.assertEqual(ctx_oob.exception.code, 2)
+        self.assertIn("out of range", stderr_oob.getvalue())
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 # Source code used from: https://huggingface.co/spaces/hesamation/primer-llm-embedding
 
+import argparse
 import os
 from collections.abc import Sequence
 from typing import Any, cast
@@ -113,6 +114,9 @@ def find_similar_embeddings(
     tokenizer: PreTrainedTokenizerBase | None = None,
 ) -> list[tuple[str, float]]:
     """Find the n most similar token embeddings to target_embedding using cosine similarity."""
+    if n < 1:
+        raise ValueError(f"Expected n >= 1, got {n}")
+
     tok = tokenizer or get_tokenizer()
     mdl = model or get_model()
     all_embeddings: torch.Tensor = mdl.embedding.weight
@@ -145,9 +149,61 @@ def print_tokens_and_embeddings(prompt: str) -> tuple[list[int], torch.Tensor, l
     return token_id_list, embeddings, token_str
 
 
-if __name__ == "__main__":
-    prompt = "HTML coders are not considered programmers"
-    ids, emb, tokens = print_tokens_and_embeddings(prompt)
-    print("\nMost similar tokens to the first token ('HTML'):")
-    for word, score in find_similar_embeddings(emb[0][0], n=5):
+def build_arg_parser() -> argparse.ArgumentParser:
+    """Create the CLI argument parser."""
+    parser = argparse.ArgumentParser(
+        description="Inspect token embeddings and find nearest vocabulary tokens by cosine similarity."
+    )
+    parser.add_argument(
+        "--query",
+        type=str,
+        default="HTML coders are not considered programmers",
+        help="Input text prompt to tokenize and inspect.",
+    )
+    parser.add_argument(
+        "--top-k",
+        type=int,
+        default=5,
+        help="Number of nearest vocabulary tokens to display (must be >= 1).",
+    )
+    parser.add_argument(
+        "--token-index",
+        type=int,
+        default=0,
+        help="Zero-based index of the prompt token vector to query.",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint for querying token embeddings."""
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    if args.top_k < 1:
+        parser.error(f"--top-k must be >= 1, got {args.top_k}.")
+    if args.top_k > vocab_size:
+        parser.error(f"--top-k must be <= {vocab_size}, got {args.top_k}.")
+    if args.token_index < 0:
+        parser.error(f"--token-index must be >= 0, got {args.token_index}.")
+
+    ids, emb, tokens = prompt_to_embeddings(args.query)
+    if not ids:
+        parser.error("Query produced no tokens.")
+    if not (0 <= args.token_index < len(ids)):
+        parser.error(
+            f"--token-index {args.token_index} is out of range for prompt with {len(ids)} token(s) "
+            f"(valid: 0..{len(ids) - 1})."
+        )
+
+    print(f"Tokens & IDs: {list(zip(tokens, ids))}")
+    print(f"Embeddings shape: {emb.shape}")
+    selected_token = tokens[args.token_index]
+    print(f"\nMost similar tokens to token {args.token_index} ({selected_token!r}):")
+    for word, score in find_similar_embeddings(emb[0][args.token_index], n=args.top_k):
         print(f"  {word!r}: {score:.4f}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
