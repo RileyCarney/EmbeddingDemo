@@ -12,11 +12,10 @@ from transformers import AutoModel, AutoTokenizer, PreTrainedModel, PreTrainedTo
 
 vocab_size: int = 151936
 dimensions: int = 1536
-tokenizer_name: str = "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B"
+model_name: str = "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B"
 # Pinned Hugging Face commit, so upstream changes are not silently downloaded and run.
 model_revision: str = "ad9f0ae0864d7fbcd1cd905e3c6c5b069cc8b562"
 embeddings_filename: str = "embeddings_qwen.safetensors"
-model_name: str = tokenizer_name
 
 _tokenizer: PreTrainedTokenizerBase | None = None
 _model: "EmbeddingModel | None" = None
@@ -31,6 +30,13 @@ class EmbeddingModel(nn.Module):
         return cast(torch.Tensor, self.embedding(input_ids))
 
 
+def _save_embeddings(weight: torch.Tensor, path: str) -> None:
+    """Atomically save embedding weights to `path` in safetensors format."""
+    tmp_path = path + ".tmp"
+    save_file({"weight": weight}, tmp_path)
+    os.replace(tmp_path, path)
+
+
 def extract_embeddings(path: str = embeddings_filename) -> None:
     """Download the pinned model and save its input-embedding state_dict to `path`."""
     pretrained_model: PreTrainedModel = cast(
@@ -41,9 +47,7 @@ def extract_embeddings(path: str = embeddings_filename) -> None:
     )
     embeddings_layer: nn.Module = pretrained_model.get_input_embeddings()
     weight: torch.Tensor = cast(nn.Embedding, embeddings_layer).weight.data
-    tmp_path = path + ".tmp"
-    save_file({"weight": weight}, tmp_path)
-    os.replace(tmp_path, path)
+    _save_embeddings(weight, path)
 
 
 def load_embeddings(path: str = embeddings_filename) -> torch.Tensor:
@@ -57,7 +61,7 @@ def load_embeddings(path: str = embeddings_filename) -> torch.Tensor:
             dict[str, torch.Tensor],
             torch.load(legacy_pth, weights_only=True, map_location="cpu"),
         )["weight"]
-        save_file({"weight": data}, path)
+        _save_embeddings(data, path)
         return data
     extract_embeddings(path)
     return load_file(path)["weight"]
@@ -70,7 +74,7 @@ def get_tokenizer() -> PreTrainedTokenizerBase:
         _tokenizer = cast(
             PreTrainedTokenizerBase,
             AutoTokenizer.from_pretrained(
-                tokenizer_name, revision=model_revision, trust_remote_code=False
+                model_name, revision=model_revision, trust_remote_code=False
             ),
         )
     return _tokenizer
@@ -126,32 +130,28 @@ def find_similar_embeddings(
     tok = tokenizer or get_tokenizer()
     mdl = model or get_model()
     all_embeddings: torch.Tensor = mdl.embedding.weight
+    max_n = all_embeddings.size(0)
+    if n > max_n:
+        raise ValueError(f"Expected n <= {max_n}, got {n}")
 
-    if isinstance(target_embedding, torch.Tensor):
-        target = target_embedding.to(device=all_embeddings.device, dtype=all_embeddings.dtype)
-    else:
-        target = torch.tensor(target_embedding, dtype=all_embeddings.dtype, device=all_embeddings.device)
+    with torch.no_grad():
+        if isinstance(target_embedding, torch.Tensor):
+            target = target_embedding.to(device=all_embeddings.device, dtype=all_embeddings.dtype)
+        else:
+            target = torch.tensor(target_embedding, dtype=all_embeddings.dtype, device=all_embeddings.device)
 
-    target = target.reshape(-1)
-    if target.numel() != dimensions:
-        raise ValueError(f"Expected embedding vector of size {dimensions}, got {target.numel()}")
+        target = target.reshape(-1)
+        if target.numel() != dimensions:
+            raise ValueError(f"Expected embedding vector of size {dimensions}, got {target.numel()}")
 
-    similarities: torch.Tensor = torch.nn.functional.cosine_similarity(target.unsqueeze(0), all_embeddings)
-    top_n_similarities, top_n_indices = torch.topk(similarities, n)
+        similarities: torch.Tensor = torch.nn.functional.cosine_similarity(target.unsqueeze(0), all_embeddings)
+        top_n_similarities, top_n_indices = torch.topk(similarities, n)
 
     results: list[tuple[str, float]] = []
     for idx, score in zip(top_n_indices.tolist(), top_n_similarities.tolist()):
         word = _decode_token(tok, idx)
         results.append((word, float(score)))
     return results
-
-
-def print_tokens_and_embeddings(prompt: str) -> tuple[list[int], torch.Tensor, list[str]]:
-    """Print tokens, IDs, and embedding tensor shape for a prompt."""
-    token_id_list, embeddings, token_str = prompt_to_embeddings(prompt)
-    print(f"Tokens & IDs: {list(zip(token_str, token_id_list))}")
-    print(f"Embeddings shape: {embeddings.shape}")
-    return token_id_list, embeddings, token_str
 
 
 def build_arg_parser() -> argparse.ArgumentParser:

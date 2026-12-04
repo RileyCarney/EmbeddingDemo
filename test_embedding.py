@@ -1,6 +1,10 @@
 import contextlib
 import io
+import os
+import tempfile
 import unittest
+from unittest import mock
+
 import torch
 import Embedding
 
@@ -55,6 +59,37 @@ class TestEmbedding(unittest.TestCase):
             Embedding.find_similar_embeddings(dummy_vector, n=0)
         with self.assertRaises(ValueError):
             Embedding.find_similar_embeddings(dummy_vector, n=-1)
+        with self.assertRaises(ValueError):
+            Embedding.find_similar_embeddings(dummy_vector, n=Embedding.vocab_size + 1)
+
+    def test_find_similar_embeddings_with_grad_tensor(self):
+        target = torch.zeros(Embedding.dimensions, requires_grad=True)
+        results = Embedding.find_similar_embeddings(target, n=2)
+        self.assertEqual(len(results), 2)
+
+    def test_load_embeddings_migrates_legacy_pth_atomically(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            old_cwd = os.getcwd()
+            os.chdir(tmp_dir)
+            try:
+                expected = torch.arange(12, dtype=torch.float32).reshape(3, 4)
+                torch.save({"weight": expected}, "embeddings_qwen.pth")
+                out_path = os.path.join(tmp_dir, "migrated.safetensors")
+
+                loaded = Embedding.load_embeddings(out_path)
+                self.assertTrue(os.path.exists(out_path))
+                self.assertFalse(os.path.exists(out_path + ".tmp"))
+                self.assertTrue(torch.equal(loaded, expected))
+            finally:
+                os.chdir(old_cwd)
+
+    def test_get_model_rejects_wrong_dimensions(self):
+        bad_weights = torch.zeros((4, 4))
+        with mock.patch.object(Embedding, "_model", None), mock.patch.object(
+            Embedding, "load_embeddings", return_value=bad_weights
+        ):
+            with self.assertRaises(ValueError):
+                Embedding.get_model()
 
     def test_cli_query_and_top_k(self):
         stdout = io.StringIO()
@@ -91,6 +126,13 @@ class TestEmbedding(unittest.TestCase):
             Embedding.main(["--query", "HTML", "--token-index", "999"])
         self.assertEqual(ctx_oob.exception.code, 2)
         self.assertIn("out of range", stderr_oob.getvalue())
+
+    def test_cli_empty_query(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as ctx:
+            Embedding.main(["--query", ""])
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("no tokens", stderr.getvalue())
 
 
 if __name__ == "__main__":
